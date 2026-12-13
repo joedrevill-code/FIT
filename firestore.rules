@@ -1,0 +1,111 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owner(uid) { return request.auth != null && request.auth.uid == uid; }
+    function keys(d, allowed) { return d.keys().hasOnly(allowed) && d.keys().hasAll(allowed); }
+    function num(v, lo, hi) { return v is number && v >= lo && v <= hi; }
+    function integer(v, lo, hi) { return v is int && v >= lo && v <= hi; }
+    function nullable(v, lo, hi) { return v == null || num(v, lo, hi); }
+    function nullableInt(v, lo, hi) { return v == null || integer(v, lo, hi); }
+    function str(v, lo, hi) { return v is string && v.size() >= lo && v.size() <= hi; }
+    function day(v) { return v is string && v.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'); }
+    function created(d) { return d.createdAt == request.time && d.updatedAt == request.time; }
+    function updated(d) { return d.createdAt == resource.data.createdAt && d.updatedAt == request.time; }
+    function subOwner(uid) { return owner(uid) && exists(/databases/$(database)/documents/users/$(uid)); }
+
+    match /users/{uid} {
+      function valid(d) {
+        return keys(d, ['uid','username','age','height','currentWeight','targetWeight','fitnessGoal','experienceLevel','preferredWorkouts','availableEquipment','preferredWorkoutDuration','avatar','dailyStepGoal','weeklyWorkoutGoal','createdAt','updatedAt'])
+          && d.uid == uid && d.username is string && d.username.matches('^[a-z0-9_]{3,24}$')
+          && request.auth.token.email == d.username + '@fittrack.invalid'
+          && nullableInt(d.age,1,120) && nullable(d.height,0.1,300) && nullable(d.currentWeight,0.1,700) && nullable(d.targetWeight,0.1,700)
+          && d.fitnessGoal in ['Weight management','Muscle building','Strength improvement','Endurance improvement','General fitness','Maintaining current fitness']
+          && d.experienceLevel in ['Beginner','Intermediate','Advanced']
+          && d.preferredWorkouts is list && d.preferredWorkouts.size() <= 8
+          && d.preferredWorkouts.hasOnly(['Full body','Upper body','Lower body','Cardio','Strength','Core','Stretching','Bodyweight'])
+          && d.availableEquipment is list && d.availableEquipment.size() <= 3
+          && d.availableEquipment.hasOnly(['Dumbbells','Exercise mat','Treadmill'])
+          && integer(d.preferredWorkoutDuration,5,180) && str(d.avatar,1,4)
+          && nullableInt(d.dailyStepGoal,1,200000) && nullableInt(d.weeklyWorkoutGoal,1,100);
+      }
+      allow get: if owner(uid);
+      allow create: if owner(uid) && valid(request.resource.data) && created(request.resource.data);
+      allow update: if owner(uid) && valid(request.resource.data) && updated(request.resource.data)
+        && request.resource.data.username == resource.data.username;
+
+      match /healthMetrics/{id} {
+        function valid(d) {
+          return keys(d,['weight','caloriesBurned','steps','heartRate','notes','date','createdAt','updatedAt'])
+            && nullable(d.weight,0.1,700) && nullableInt(d.caloriesBurned,0,30000)
+            && nullableInt(d.steps,0,200000) && nullableInt(d.heartRate,1,350)
+            && (d.weight != null || d.caloriesBurned != null || d.steps != null || d.heartRate != null)
+            && str(d.notes,0,1000) && day(d.date) && d.date == id;
+        }
+        allow read, delete: if subOwner(uid);
+        allow create: if subOwner(uid) && valid(request.resource.data) && created(request.resource.data);
+        allow update: if subOwner(uid) && valid(request.resource.data) && updated(request.resource.data);
+      }
+      match /bmiHistory/{id} {
+        function valid(d) {
+          return keys(d,['weight','height','bmi','classification','createdAt']) && num(d.weight,0.1,700) && num(d.height,0.1,300)
+            && num(d.bmi,0.1,1000) && d.classification == (d.bmi < 18.5 ? 'Underweight' : d.bmi < 25 ? 'Normal weight' : d.bmi < 30 ? 'Overweight' : 'Obesity')
+            && d.createdAt == request.time;
+        }
+        allow read, delete: if subOwner(uid);
+        allow create: if subOwner(uid) && valid(request.resource.data);
+      }
+      match /workoutHistory/{id} {
+        function valid(d) {
+          return keys(d,['workoutId','workoutName','category','duration','difficulty','completedExercises','completedAt'])
+            && str(d.workoutId,1,100) && str(d.workoutName,1,100)
+            && d.category in ['Full body','Upper body','Lower body','Cardio','Strength','Core','Stretching','Bodyweight']
+            && integer(d.duration,1,1440) && d.difficulty in ['Beginner','Intermediate','Advanced']
+            && d.completedExercises is list && d.completedExercises.size() >= 1 && d.completedExercises.size() <= 6
+            && d.completedExercises.hasOnly(['Bodyweight squat','Reverse lunge','Forearm plank','Glute bridge','Incline push-up','Dumbbell curl','Bent-over dumbbell row','Dumbbell overhead press','Brisk walk','Steady jog','Half-kneeling hip stretch','Thoracic rotation','Dead bug'])
+            && d.completedAt == request.time;
+        }
+        allow read: if subOwner(uid);
+        allow create: if subOwner(uid) && valid(request.resource.data);
+      }
+      match /reminders/{id} {
+        function valid(d) {
+          return keys(d,['title','description','category','scheduledDate','scheduledTime','repeatType','repeatDays','interval','enabled','completed','createdAt','updatedAt'])
+            && str(d.title,1,100) && str(d.description,0,500)
+            && d.category in ['Workout schedule','Water intake','Weight tracking','Stretching','Rest days','Custom']
+            && day(d.scheduledDate) && d.scheduledTime is string && d.scheduledTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+            && d.repeatType in ['once','daily','weekly','days','interval'] && d.repeatDays is list
+            && d.repeatDays.size() <= 7 && d.repeatDays.hasOnly([0,1,2,3,4,5,6])
+            && (d.repeatType != 'days' || d.repeatDays.size() > 0)
+            && integer(d.interval,1,365) && d.enabled is bool && d.completed is bool
+            && (d.repeatType == 'once' || !d.completed);
+        }
+        allow read, delete: if subOwner(uid);
+        allow create: if subOwner(uid) && valid(request.resource.data) && created(request.resource.data);
+        allow update: if subOwner(uid) && valid(request.resource.data) && updated(request.resource.data);
+      }
+      match /reminderOccurrences/{id} {
+        function valid(d) {
+          return keys(d,['reminderId','date','completedAt']) && str(d.reminderId,1,100) && day(d.date)
+            && id == d.reminderId + '_' + d.date && d.completedAt == request.time
+            && exists(/databases/$(database)/documents/users/$(uid)/reminders/$(d.reminderId));
+        }
+        allow read, delete: if subOwner(uid);
+        allow create, update: if subOwner(uid) && valid(request.resource.data);
+      }
+      match /goals/{id} {
+        function valid(d) {
+          return keys(d,['title','goalType','targetValue','startingValue','unit','targetDate','status','createdAt','updatedAt'])
+            && str(d.title,1,100) && (d.targetDate == '' || day(d.targetDate))
+            && d.status in ['active','paused','completed']
+            && ((d.goalType == 'weight' && d.unit == 'kg' && num(d.targetValue,0.1,700) && num(d.startingValue,0.1,700))
+              || (d.startingValue == 0 && ((d.goalType == 'steps' && d.unit == 'steps' && integer(d.targetValue,1,200000))
+                || (d.goalType == 'caloriesBurned' && d.unit == 'kcal' && integer(d.targetValue,1,200000))
+                || (d.goalType == 'workouts' && d.unit == 'workouts' && integer(d.targetValue,1,100)))));
+        }
+        allow read, delete: if subOwner(uid);
+        allow create: if subOwner(uid) && valid(request.resource.data) && created(request.resource.data);
+        allow update: if subOwner(uid) && valid(request.resource.data) && updated(request.resource.data);
+      }
+    }
+  }
+}
